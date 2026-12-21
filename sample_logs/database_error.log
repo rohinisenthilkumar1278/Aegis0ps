@@ -1,0 +1,5 @@
+2026-12-21 10:30:12 INFO Starting database service
+2026-12-21 10:30:15 INFO Connecting to database
+2026-12-21 10:30:20 ERROR Database connection timeout
+2026-12-21 10:30:25 WARNING Retrying database connection
+2026-12-21 10:30:30 ERROR Connection failed after multiple attempts
