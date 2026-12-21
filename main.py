@@ -1,14 +1,13 @@
-
 from agents.log_agent import analyze_logs
 
-# Read sample server logs
-with open("sample_logs/database_error.log", "r") as file:
+with open("sample_logs/normal.log", "r") as file:
     logs = file.read()
+    print("INPUT LOGS:\n", logs)
 
-# Analyse logs
-result = analyze_logs(logs)
+try:
+    result = analyze_logs(logs)
+    print("\n===== AEGISOPS LOG ANALYSIS =====")
+    print(result.model_dump())
 
-print("\n===== AEGISOPS LOG ANALYSIS =====")
-print(result.model_dump())
-
-
+except (ValueError, RuntimeError) as error:
+    print("Error:", error)
