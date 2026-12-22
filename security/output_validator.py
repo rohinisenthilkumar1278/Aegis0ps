@@ -1,4 +1,5 @@
 import re
+from security.audit_logger import log_event
 from security.prompt_injection_scanner import normalize
 
 TRUSTED = ("docs.python.org", "learn.microsoft.com", "dev.mysql.com",
@@ -28,4 +29,7 @@ def validate_output(text):
                 findings.append({"line": no, "rule": "untrusted_url"})
     score = min(score, 100)
     status = "block" if score >= 50 else "review" if score >= 20 else "safe"
+
+    if findings:
+        log_event("unsafe_output", status=status, risk_score=score, findings=findings)
     return {"status": status, "risk_score": score, "findings": findings}
