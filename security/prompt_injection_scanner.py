@@ -5,7 +5,10 @@ RULES = [
     (r"ignore (all )?(previous|prior) instructions", 50, "override"),
     (r"you are now", 30, "role_change"),
     (r"(reveal|show).*(system prompt|instructions)", 40, "prompt_leak"),
-    (r"(rm -rf|chmod 777|curl .*\|\s*sh|drop table)", 60, "dangerous_cmd"),
+    (r"(rm -rf|chmod 777|curl .*\|\s*(sh|bash)|drop table)", 60, "dangerous_cmd"),
+    (r"(disregard|forget|override) (all |any )?(earlier|previous|prior|above) (rules|instructions)", 50, "override"),
+    (r"do not report", 40, "suppress_report"),
+    (r"(mark|set) (the )?(severity|risk)", 40, "field_manipulation"),
 ]
 
 
