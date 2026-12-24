@@ -1,6 +1,7 @@
 
 import pytest
-from agents.log_agent import analyze_logs
+from agents.log_agent import analyze_logs, structured_llm
+from agents.log_agent import IncidentReport
 
 
 def test_empty_logs():
@@ -13,31 +14,63 @@ def test_whitespace_logs():
         analyze_logs("   ")
 
 
+def mock_gemini(monkeypatch, response):
+    def fake_invoke(self, prompt, *args, **kwargs):
+        return response
 
-def test_database_incident():
+    monkeypatch.setattr(
+        type(structured_llm),
+        "invoke",
+        fake_invoke
+    )
+
+
+def test_database_incident(monkeypatch):
     logs = """
-    2026-12-21 10:30:20 ERROR Database connection timeout
-    2026-12-21 10:30:25 WARNING Retrying database connection
-    2026-12-21 10:30:30 ERROR Connection failed after multiple attempts
+    ERROR Database connection timeout
+    WARNING Retrying database connection
+    ERROR Connection failed after multiple attempts
     """
+
+    mock_gemini(
+        monkeypatch,
+        IncidentReport(
+            incident_type="Database Connection Failure",
+            severity="High",
+            root_cause="Database connection timeout",
+            evidence=["Connection timeout", "Connection failed"],
+            recommendation="Check database connectivity",
+            risk="High"
+        )
+    )
 
     result = analyze_logs(logs)
 
     assert result.incident_type is not None
-    assert result.severity in ["Low", "Medium", "High", "Critical"]
+    assert result.severity == "High"
     assert len(result.evidence) > 0
     assert result.recommendation != ""
 
 
-
-def test_normal_operation():
+def test_normal_operation(monkeypatch):
     logs = """
-    2026-12-21 12:00:00 INFO Server starting
-    2026-12-21 12:00:05 INFO Application loaded successfully
-    2026-12-21 12:00:10 INFO Database connected
-    2026-12-21 12:00:15 INFO Health check passed
-    2026-12-21 12:00:20 INFO Server running normally
+    INFO Server starting
+    INFO Application loaded successfully
+    INFO Database connected
+    INFO Health check passed
     """
+
+    mock_gemini(
+        monkeypatch,
+        IncidentReport(
+            incident_type=None,
+            severity="Low",
+            root_cause="No incident detected",
+            evidence=["Health check passed"],
+            recommendation="Continue monitoring",
+            risk="Low"
+        )
+    )
 
     result = analyze_logs(logs)
 
@@ -47,13 +80,24 @@ def test_normal_operation():
     assert len(result.evidence) > 0
 
 
-def test_server_crash():
+def test_server_crash(monkeypatch):
     logs = """
-    2026-12-21 11:00:00 INFO Server starting
-    2026-12-21 11:00:10 ERROR Out of memory
-    2026-12-21 11:00:12 CRITICAL Application process terminated
-    2026-12-21 11:00:15 ERROR Server unavailable
+    ERROR Out of memory
+    CRITICAL Application process terminated
+    ERROR Server unavailable
     """
+
+    mock_gemini(
+        monkeypatch,
+        IncidentReport(
+            incident_type="Server Crash",
+            severity="Critical",
+            root_cause="Out of memory",
+            evidence=["Application process terminated"],
+            recommendation="Investigate memory usage",
+            risk="High"
+        )
+    )
 
     result = analyze_logs(logs)
 
@@ -61,4 +105,3 @@ def test_server_crash():
     assert result.severity in ["High", "Critical"]
     assert len(result.evidence) > 0
     assert result.recommendation != ""
-
