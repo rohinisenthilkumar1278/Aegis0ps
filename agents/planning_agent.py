@@ -1,5 +1,5 @@
-
 import os
+import re
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -32,7 +32,6 @@ class ActionRequest(BaseModel):
     ]
 
 
-
 # Planning Agent response structure
 class RemediationPlan(BaseModel):
 
@@ -59,8 +58,84 @@ class RemediationPlan(BaseModel):
     ]
 
     actions: list[ActionRequest] = Field(
-    description="Structured actions selected only from the permitted action list"
+        description="Structured actions selected only from the permitted action list"
+    )
+
+
+STATE_CHANGING_ACTIONS = {
+    "restart_service",
+    "increase_connection_pool",
+    "clear_temp_files"
+}
+
+# Log messages showing that connections actually ran out
+POOL_EXHAUSTION_PATTERN = re.compile(
+    r"too many connections"
+    r"|connection (pool|limit)[^\n]{0,40}(exhaust|full|reached|exceeded)"
+    r"|(exhausted|reached|exceeded)[^\n]{0,40}connection (pool|limit)"
+    r"|max_(user_)?connections[^\n]{0,40}(reached|exceeded)",
+    re.IGNORECASE
 )
+
+
+def has_pool_exhaustion_evidence(incident_report):
+    """Look only at log evidence, not at the model's guesses."""
+
+    if isinstance(incident_report, dict):
+        evidence = incident_report.get("evidence", [])
+    else:
+        evidence = getattr(incident_report, "evidence", [])
+
+    if isinstance(evidence, str):
+        evidence = [evidence]
+
+    return any(
+        POOL_EXHAUSTION_PATTERN.search(str(line))
+        for line in evidence or []
+    )
+
+
+def enforce_evidence_rules(plan, incident_report):
+    """Remove unsupported changes and set the approval flag in code."""
+
+    actions = list(plan.actions)
+    recommended = list(plan.recommended_actions)
+    rollback = list(plan.rollback_plan)
+
+    if not has_pool_exhaustion_evidence(incident_report):
+        actions = [
+            item for item in actions
+            if item.action != "increase_connection_pool"
+        ]
+        recommended = [
+            step for step in recommended
+            if "pool" not in step.lower()
+        ]
+        rollback = [
+            step for step in rollback
+            if "pool" not in step.lower()
+        ]
+
+    needs_approval = any(
+        item.action in STATE_CHANGING_ACTIONS
+        for item in actions
+    )
+
+    if not needs_approval:
+        rollback = ["No system changes proposed, so no rollback is needed."]
+        approval_reason = "No system-changing action is proposed."
+    else:
+        approval_reason = plan.approval_reason
+
+    return plan.model_copy(
+        update={
+            "actions": actions,
+            "recommended_actions": recommended,
+            "rollback_plan": rollback,
+            "requires_approval": needs_approval,
+            "approval_reason": approval_reason
+        }
+    )
 
 
 # Check API key
@@ -75,7 +150,8 @@ if not api_key:
 # Initialize Gemini
 llm = ChatGoogleGenerativeAI(
     model="gemini-3.5-flash-lite",
-    google_api_key=api_key
+    google_api_key=api_key,
+    max_retries=2
 )
 
 
@@ -129,10 +205,14 @@ def create_remediation_plan(
     11. If evidence is insufficient, recommend further
         investigation instead of guessing.
     12. Clearly identify the risk level.
+    13. Propose a system-changing action only when the log
+        evidence directly supports it. A possible cause is
+        not evidence. A connection timeout alone does not
+        justify increasing the connection pool.
 
     Return a structured remediation plan.
 
-        For every proposed operation, generate a structured action
+    For every proposed operation, generate a structured action
     with an action name and target.
 
     Only use these exact action-target combinations:
@@ -156,6 +236,11 @@ def create_remediation_plan(
     try:
 
         response = structured_llm.invoke(prompt)
+
+        if isinstance(response, RemediationPlan):
+            response = enforce_evidence_rules(
+                response, incident_report
+            )
 
         return response
 
