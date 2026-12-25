@@ -24,6 +24,8 @@ def test_invalid_report_type():
 
 
 def test_successful_research(monkeypatch):
+    from agents.research_agent import UNVERIFIED_SOURCE_NOTE
+
     expected = ResearchReport(
         incident_type="Database Connection Failure",
         findings=["Database connection timeout"],
@@ -47,6 +49,7 @@ def test_successful_research(monkeypatch):
     )
 
     assert result.incident_type == "Database Connection Failure"
-    assert result.confidence == "High"
-    assert len(result.findings) > 0
-    assert len(result.troubleshooting_steps) > 0
+    assert result.findings == ["Database connection timeout"]
+    # Nothing is retrieved, so sources and confidence are overridden
+    assert result.sources == [UNVERIFIED_SOURCE_NOTE]
+    assert result.confidence == "Medium"
