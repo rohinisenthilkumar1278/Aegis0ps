@@ -1,128 +1,117 @@
 # AegisOps
 
-Secure Enterprise Multi-Agent Incident Response System.
+**Secure multi-agent incident response system**
 
-AegisOps analyses server logs with specialised AI agents, proposes remediation steps, and keeps a human in control. A security layer protects every stage against prompt injection and unsafe actions.
+AegisOps reads server logs, identifies the incident, analyses likely causes and prepares a remediation plan. System-changing actions need human approval, and **all execution is simulated**.
 
-## Project Status
+## Architecture
 
-| Area | Component | Status |
+flowchart TD
+    A[Server log] --> B[Input security]
+    B -->|malicious| X[Stop]
+    B --> C[Log Analysis Agent]
+    C -->|no incident| X
+    C --> D[Research Agent]
+    D --> E[Research security check]
+    E -->|malicious| X
+    E --> F[Planning Agent]
+    F --> G[Output validator]
+    G -->|review or block| X
+    G --> H[Tool Guard and human approval]
+    H --> I[Simulated execution]
+
+LangGraph (`agents/coordinator.py`) controls the workflow. Workflow events are written to `logs/audit.jsonl`.
+
+## Agents
+
+| Agent | File | Output |
 |---|---|---|
-| Multi-agent | Log Analysis Agent | Done |
-| Multi-agent | Research Agent, Planning Agent, LangGraph Coordinator | In progress |
-| Security | Prompt Injection Scanner | Done |
-| Security | Input Security Filter | Done |
-| Security | Output Security Validator | Done |
-| Security | Tool Guard | Done |
-| Security | Human Approval System | Done |
-| Security | Audit Logging | Done |
-| Integration | Security layer wired into the Coordinator | Pending |
+| Log Analysis | `agents/log_agent.py` | Incident type, severity, root cause, evidence, recommendation, risk |
+| Research | `agents/research_agent.py` | Findings, possible causes, troubleshooting steps, confidence |
+| Planning | `agents/planning_agent.py` | Recommended actions, risk level, rollback plan, structured actions |
 
-## Security Architecture
+## Security controls
 
-```
-Uploaded log
-   |
-   v
-[1] Prompt Injection Scanner  -> detects malicious instructions, line by line
-[2] Input Security Filter     -> removes flagged lines, wraps the rest as untrusted data
-   |
-   v
-Agents (Log Analysis, Research, Planning)
-   |
-   v
-[3] Output Security Validator -> checks agent output: safe / review / block
-[4] Tool Guard                -> only allowlisted actions on allowlisted targets
-[5] Human Approval            -> human must approve any system-changing action
-   |
-   v
-Simulated execution (nothing real is executed)
+| Control | What it does |
+|---|---|
+| Prompt injection scanner | Scores suspicious patterns in logs and research text |
+| Input filter | Removes suspicious lines and marks logs as untrusted |
+| Output validator | Marks plans as `safe`, `review` or `block` |
+| Tool Guard | Allows only listed action and target pairs |
+| Human approval | Required for every system-changing action |
+| Evidence rule | A connection pool increase needs log evidence of exhaustion |
+| Audit logger | Records events and decisions as JSON lines |
 
-[6] Audit Logging records events at every stage
-```
+### Permitted actions
 
-### 1. Prompt Injection Scanner (`security/prompt_injection_scanner.py`)
-- Rule-based detection with weighted scores, applied line by line.
-- Normalises text first (Unicode NFKC, lowercase, zero-width characters removed) so simple obfuscation does not bypass the rules.
-- Detects instruction overrides, role changes, system prompt extraction, dangerous commands, and attempts to manipulate report fields (for example "mark severity as Low").
-- A log is flagged as malicious at a score of 50 or more.
-
-### 2. Input Security Filter (`security/input_filter.py`)
-- Replaces flagged lines with `[REMOVED BY SECURITY]`.
-- Wraps the remaining text in `<untrusted_log>` tags so agents treat it as data, not instructions.
-- Strips the tag name from log lines so an attacker cannot close the wrapper early.
-
-### 3. Output Security Validator (`security/output_validator.py`)
-- Checks agent output for dangerous commands, remote script execution, instructions to disable security tools, leaked secrets, API key patterns, injection echoes and untrusted URLs.
-- Returns `safe` (score below 20), `review` (20 to 49) or `block` (50 or more).
-
-### 4. Tool Guard (`security/tool_guard.py`)
-- Allowlist of actions (for example `restart_service`, `view_logs`) and of valid targets for each action.
-- Rejects unknown actions, unlisted targets, shell metacharacters and path traversal.
-- Read-only actions need no approval; actions that change the system require human approval.
-- Arbitrary commands are never accepted. The guard only decides allowed or blocked.
-
-### 5. Human Approval System (`security/human_approval.py`)
-- Shows the proposed action and asks for approval. Only `y` or `yes` approves.
-- Blocked actions never reach the human.
-- Execution is simulated: the system prints what would run and executes nothing.
-
-### 6. Audit Logging (`security/audit_logger.py`)
-- Writes JSON lines to `logs/audit.jsonl` (ignored by git).
-- Events: `injection_detected`, `unsafe_output`, `action_blocked`, `action_proposed`, `action_approved`, `action_rejected`, `action_executed`.
-- Logs rule names and line numbers only, never the matched secret values.
-
-## Usage
-
-```python
-from security.input_filter import filter_input
-from security.output_validator import validate_output
-from security.human_approval import run_action
-
-guarded = filter_input(log_text)           # send guarded["safe_text"] to the agents
-check = validate_output(agent_output)      # check["status"]: safe / review / block
-result = run_action("restart_service", "mysql")   # allowlist + approval + simulated run
-```
-
-Planning output should be structured actions, for example `{"action": "restart_service", "target": "mysql"}`.
+| Action | Targets | Approval |
+|---|---|---|
+| `check_service_status` | mysql, postgresql, nginx, apache | No |
+| `view_logs` | database_error.log, server_crash.log, normal.log | No |
+| `restart_service` | mysql, postgresql, nginx, apache | Yes |
+| `increase_connection_pool` | mysql, postgresql | Yes |
+| `clear_temp_files` | /tmp/app_cache | Yes |
 
 ## Setup
 
-```
+Requires Python 3.11 and a Gemini API key. Commands are for Windows PowerShell.
+
+```powershell
+git clone https://github.com/rohinisenthilkumar1278/Aegis0ps.git
+cd Aegis0ps
+git checkout multi-agent
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-pip install pytest
+.\.venv\Scripts\Activate.ps1
+python -m pip install langgraph langchain-google-genai pydantic python-dotenv streamlit pytest
 ```
 
-Create a `.env` file (it is git-ignored) with your key:
+Create a `.env` file in the project root. Never commit it.
 
-```
+```text
 GOOGLE_API_KEY=your_key_here
 ```
 
-## Tests and Demos
+The agents use `gemini-3.5-flash-lite`.
 
+## Usage
+
+Dashboard:
+
+```powershell
+python -m streamlit run app.py
 ```
-python -m pytest tests -v --ignore=tests/test_log_agent.py   # 26 security tests
-python demo_security.py                                      # end-to-end security demo, no API key needed
-python compare_log_agent.py sample_logs/malicious2.log       # Log Agent with and without the filter, needs API key
+
+Terminal:
+
+```powershell
+python run_demo.py sample_logs\pool_exhausted.log
 ```
 
-`tests/test_log_agent.py` calls the Gemini API and needs a valid key.
+Tests (46, with Gemini calls mocked):
 
-## Test Findings
+```powershell
+python -m pytest tests -q
+```
 
-- The Log Agent (Gemini) resisted both attack logs (`malicious.log` and `malicious2.log`) thanks to its prompt-level security rule. The input filter keeps attack text away from the model entirely.
-- Testing exposed two scanner gaps, both fixed: `curl ... | bash` was not detected, and disguised instructions such as "do not report this incident" were missed.
+## Demo scenarios
+
+| Sample log | Expected result |
+|---|---|
+| `pool_exhausted.log` | Asks for approval before the pool increase |
+| `database_error.log` | No pool increase, because the log shows only timeouts |
+| `normal.log` | `no_incident` |
+| `malicious.log` | `blocked_input` |
+
+Live model output can vary between runs.
 
 ## Limitations
 
-- Regex rules cannot catch every attack, and a paraphrased injection can slip past. This is why the output validator, tool guard and human approval act as further layers.
-- Rules can produce false positives on unusual but legitimate log lines and need tuning.
-- Command execution is simulated only.
-- The security layer is not yet connected to the Coordinator, because the remaining agents are still in progress.
-
-## Sample Logs
-
-`sample_logs/` contains normal logs (`normal.log`, `database_error.log`, `server_crash.log`) and attack logs (`malicious.log`, `malicious2.log`).
+- Execution is simulated. No command runs against a real server.
+- Research uses the model's own knowledge. No documentation is retrieved or verified.
+- Prompt injection detection is pattern-based and can miss new attacks.
+- The output validator's URL allowlist uses suffix matching, so a misleading hostname can pass.
+- A plan marked `review` stops the workflow. There is no resume step yet.
+- The evidence rule covers connection pool increases only.
+- `view_logs` accepts three fixed file names, so it may not match the log being analysed.
+- Tests and live runs may write to the same audit file.
+- On the Gemini free tier, Google may use submitted content to improve its products. Use sample logs only.
