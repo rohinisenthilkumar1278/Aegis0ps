@@ -7,7 +7,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel
 
 from agents.coordinator import builder
-from security.audit_logger import log_event
+from security.audit_logger import log_event, read_events
 from security.human_approval import run_action
 from security.tool_guard import check_action
 
@@ -131,6 +131,24 @@ def show_report(result):
         st.json(validation)
 
 
+def show_audit_history():
+    st.divider()
+    st.subheader("Audit history")
+
+    try:
+        events = read_events()
+    except (OSError, ValueError) as error:
+        st.error(f"Audit log could not be read: {error}")
+        return
+
+    if not events:
+        st.caption("No events recorded yet.")
+        return
+
+    st.caption(f"Showing {min(len(events), 100)} of {len(events)} events, newest first. Times are UTC.")
+    st.dataframe(events[::-1][:100], hide_index=True)
+
+
 def show_actions():
     st.subheader("Actions (simulated)")
 
@@ -198,3 +216,6 @@ if result:
     show_report(result)
     if result.get("status") == "plan_ready":
         show_actions()
+
+# Drawn last so it includes events from this run
+show_audit_history()
