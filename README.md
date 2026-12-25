@@ -132,7 +132,7 @@ python -m pytest tests -q                             # tests
 ## Limitations
 
 - No command runs against a real server.
-- Research uses the model's own knowledge. No documentation is retrieved or verified.
+- Research uses saved official pages for a few incident types only. Its claims are not automatically verified. Run python -m agents.knowledge once to download them.
 - Prompt injection detection is pattern-based and can miss new attacks.
 - The URL allowlist uses suffix matching, so a misleading hostname can pass.
 - A plan marked `review` stops the workflow. There is no resume step yet.
