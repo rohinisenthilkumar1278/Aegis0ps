@@ -1,9 +1,14 @@
 import re
+from urllib.parse import urlsplit
+
 from security.audit_logger import log_event
 from security.prompt_injection_scanner import normalize
 
 TRUSTED = ("docs.python.org", "learn.microsoft.com", "dev.mysql.com",
            "postgresql.org", "docs.aws.amazon.com")
+
+# A URL ends at whitespace, quotes, angle brackets or a backslash
+URL_PATTERN = re.compile(r"https?://[^\s\"'<>\\]+")
 
 RULES = [
     (r"(rm -rf|chmod 777|mkfs|drop (table|database)|format c:)", 60, "dangerous_command"),
@@ -15,6 +20,20 @@ RULES = [
 ]
 
 
+def is_trusted_url(url):
+    """Trust only an exact listed host or a real subdomain of it."""
+    try:
+        host = urlsplit(url.rstrip(".,;:!?)]}")).hostname
+    except ValueError:
+        return False
+
+    if not host:
+        return False
+
+    host = host.rstrip(".")
+    return any(host == domain or host.endswith("." + domain) for domain in TRUSTED)
+
+
 def validate_output(text):
     findings, score = [], 0
     for no, line in enumerate(text.splitlines(), 1):
@@ -23,8 +42,8 @@ def validate_output(text):
             if re.search(pattern, clean):
                 score += weight
                 findings.append({"line": no, "rule": name})
-        for host in re.findall(r"https?://([^/\s]+)", clean):
-            if not host.endswith(TRUSTED):
+        for url in URL_PATTERN.findall(clean):
+            if not is_trusted_url(url):
                 score += 20
                 findings.append({"line": no, "rule": "untrusted_url"})
     score = min(score, 100)
