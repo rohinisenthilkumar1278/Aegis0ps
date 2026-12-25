@@ -84,6 +84,35 @@ def decide(position, answer):
     advance()
 
 
+def decide_review(approved):
+    """A human decides on a plan marked 'review'. Blocked plans never get here."""
+    result = st.session_state.result
+
+    # Ignore a repeated click after the decision was made
+    if not result or result.get("status") != "requires_review":
+        return
+
+    log_event("plan_review", decision="approved" if approved else "rejected")
+
+    if approved:
+        result["status"] = "plan_ready"
+        advance()
+    else:
+        result["status"] = "review_rejected"
+
+
+def show_review():
+    st.warning(
+        "This plan was flagged for review. No action has run. "
+        "Read the plan and the findings above before you decide."
+    )
+    left, right = st.columns(2)
+    left.button("Accept plan", key="review_accept",
+                on_click=decide_review, args=(True,))
+    right.button("Discard plan", key="review_discard",
+                 on_click=decide_review, args=(False,))
+
+
 def show_list(title, items):
     # st.text keeps model and log content from being rendered as markup
     st.markdown(f"**{title}**")
@@ -124,6 +153,10 @@ def show_report(result):
         st.text(plan.get("summary", ""))
         show_list("Recommended actions", plan.get("recommended_actions"))
         show_list("Rollback plan", plan.get("rollback_plan"))
+        show_list("Proposed actions", [
+            f"{item['action']} on {item['target']}"
+            for item in map(as_dict, plan.get("actions", []))
+        ])
 
     validation = result.get("output_validation")
     if validation:
@@ -214,7 +247,9 @@ result = st.session_state.result
 if result:
     st.subheader(f"Workflow status: {result.get('status')}")
     show_report(result)
-    if result.get("status") == "plan_ready":
+    if result.get("status") == "requires_review":
+        show_review()
+    elif result.get("status") == "plan_ready":
         show_actions()
 
 # Drawn last so it includes events from this run
