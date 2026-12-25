@@ -6,6 +6,7 @@ AegisOps reads server logs, identifies the incident, analyses likely causes and 
 
 ## Architecture
 
+```mermaid
 flowchart TD
     A[Server log] --> B[Input security]
     B -->|malicious| X[Stop]
@@ -19,6 +20,7 @@ flowchart TD
     G -->|review or block| X
     G --> H[Tool Guard and human approval]
     H --> I[Simulated execution]
+```
 
 LangGraph (`agents/coordinator.py`) controls the workflow. Workflow events are written to `logs/audit.jsonl`.
 
