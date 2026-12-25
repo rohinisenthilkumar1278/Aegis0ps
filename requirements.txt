@@ -1,4 +1,5 @@
-langgraph
-langchain
-langchain-google-genai
+langgraph
+langchain
+langchain-google-genai
 python-dotenv
+streamlit
