@@ -1,7 +1,10 @@
 """AegisOps dashboard. Run with: streamlit run app.py"""
 
+from base64 import b64encode
+from html import escape
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel
@@ -113,59 +116,236 @@ def show_review():
                  on_click=decide_review, args=(False,))
 
 
+def card(label, value, color="#e6edf0"):
+    # st.html does not process markdown, and every value is escaped
+    st.html(
+        f'<div class="kpi"><div class="kpi-label">{escape(str(label))}</div>'
+        f'<div class="kpi-value" style="color:{color}">{escape(str(value))}</div></div>'
+    )
+
+
 def show_list(title, items):
-    # st.text keeps model and log content from being rendered as markup
-    st.markdown(f"**{title}**")
-    for line in items or []:
-        st.text(f"- {line}")
+    rows = "".join(f"<li>{escape(str(line))}</li>" for line in items or [] if line)
+    if rows:
+        st.html(f'<div class="list-title">{escape(title)}</div><ul class="list">{rows}</ul>')
+
+
+def show_kpis():
+    try:
+        names = [event.get("event") for event in read_events()]
+    except (OSError, ValueError):
+        names = []
+
+    totals = (
+        ("Logs scanned", "input_scan", "#2dd4bf"),
+        ("Attacks blocked", "input_blocked", "#f87171"),
+        ("Actions approved", "action_approved", "#4ade80"),
+        ("Actions rejected", "action_rejected", "#fbbf24"),
+    )
+    for column, (label, event, color) in zip(st.columns(4), totals):
+        with column:
+            card(label, names.count(event), color)
+    st.caption("Totals come from the audit log.")
+
+
+def pipeline_states(result):
+    """Return the state of each stage: done, wait, stop or idle."""
+    states = ["idle"] * 6
+    if not result:
+        return states
+
+    status = result.get("status")
+    if status == "blocked_input":
+        states[0] = "stop"
+    elif status == "no_incident":
+        states[:2] = ["done"] * 2
+    elif status == "blocked_research":
+        states[:3] = ["done", "done", "stop"]
+    elif status == "blocked_output":
+        states[:5] = ["done"] * 4 + ["stop"]
+    elif status == "requires_review":
+        states[:5] = ["done"] * 4 + ["wait"]
+    elif status == "review_rejected":
+        states[:5] = ["done"] * 4 + ["stop"]
+    elif status == "plan_ready":
+        final = st.session_state.get("final_status")
+        last = "wait" if final is None else "done"
+        if final in ("action_rejected", "action_blocked"):
+            last = "stop"
+        states = ["done"] * 5 + [last]
+    return states
+
+
+def show_svg(svg):
+    data = b64encode(svg.encode("utf-8")).decode("ascii")
+    st.html(f'<img style="width:100%" src="data:image/svg+xml;base64,{data}">')
+
+
+def show_topology(result):
+    """Draw the workflow as a network, coloured by how far this run got."""
+    colors = {"done": "#2dd4bf", "wait": "#fbbf24", "stop": "#f87171", "idle": "#3a4a52"}
+    states = pipeline_states(result)
+    final = st.session_state.get("final_status")
+    executed = "done" if result and final == "execution_completed" else "idle"
+    start = "done" if result else "idle"
+
+    nodes = [
+        ("Server log", 60, 150, start),
+        ("Input security", 190, 150, states[0]),
+        ("Log analysis", 320, 70, states[1]),
+        ("Research", 450, 150, states[2]),
+        ("Planning", 580, 70, states[3]),
+        ("Output check", 710, 150, states[4]),
+        ("Approval", 840, 70, states[5]),
+        ("Execution", 950, 150, executed),
+    ]
+
+    parts = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 230" '
+             'font-family="sans-serif">']
+
+    for (_, x1, y1, _), (_, x2, y2, state) in zip(nodes, nodes[1:]):
+        dash = ' stroke-dasharray="5 6"' if state == "idle" else ""
+        middle = (x1 + x2) / 2
+        parts.append(
+            f'<path d="M{x1},{y1} C{middle},{y1} {middle},{y2} {x2},{y2}" fill="none" '
+            f'stroke="{colors[state]}" stroke-width="3"{dash}/>'
+        )
+
+    for name, x, y, state in nodes:
+        color = colors[state]
+        parts.append(
+            f'<circle cx="{x}" cy="{y}" r="30" fill="{color}" opacity="0.18"/>'
+            f'<circle cx="{x}" cy="{y}" r="20" fill="#0a0f12" stroke="{color}" stroke-width="3"/>'
+            f'<circle cx="{x}" cy="{y}" r="7" fill="{color}"/>'
+            f'<text x="{x}" y="{y + 52}" fill="#e6edf0" font-size="14" '
+            f'text-anchor="middle">{name}</text>'
+        )
+
+    parts.append("</svg>")
+    show_svg("".join(parts))
+
+
+def show_gauge(title, score):
+    """Half-circle gauge for a risk score from 0 to 100."""
+    score = max(0, min(int(score), 100))
+    color = "#f87171" if score >= 50 else "#fbbf24" if score >= 20 else "#2dd4bf"
+    arc = "M20,110 A90,90 0 0 1 200,110"
+    show_svg(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 150" '
+        'font-family="sans-serif" text-anchor="middle">'
+        f'<path d="{arc}" fill="none" stroke="#1f2d34" stroke-width="16"/>'
+        f'<path d="{arc}" fill="none" stroke="{color}" stroke-width="16" '
+        f'pathLength="100" stroke-dasharray="{score} 100"/>'
+        f'<text x="110" y="100" fill="#e6edf0" font-size="34">{score}</text>'
+        f'<text x="110" y="140" fill="#8aa0a9" font-size="14">{escape(title)}</text>'
+        "</svg>"
+    )
+
+
+def show_charts():
+    try:
+        events = read_events()
+    except (OSError, ValueError):
+        return
+
+    names = {
+        "input_scan": "Scanned",
+        "input_blocked": "Blocked",
+        "action_approved": "Approved",
+        "action_rejected": "Rejected",
+    }
+    rows = [
+        {"time": event.get("time", "")[:13], "type": names[event.get("event")]}
+        for event in events
+        if event.get("event") in names
+    ]
+    if not rows:
+        return
+
+    frame = pd.DataFrame(rows)
+    hourly = pd.crosstab(frame["time"], frame["type"])
+    hourly = hourly.reindex(columns=list(names.values()), fill_value=0).tail(12)
+    hourly.index = [f"{hour[5:10]} {hour[11:]}h" for hour in hourly.index]
+    palette = ["#2dd4bf", "#f87171", "#4ade80", "#fbbf24"]
+
+    left, right = st.columns([3, 2])
+    with left, st.container(border=True):
+        st.markdown("**Activity by hour (UTC)**")
+        st.line_chart(hourly, color=palette, height=260)
+    with right, st.container(border=True):
+        st.markdown("**Totals by type**")
+        totals = frame["type"].value_counts().reindex(list(names.values()), fill_value=0)
+        st.bar_chart(totals, color="#2dd4bf", height=260)
 
 
 def show_report(result):
     scan = result.get("input_scan", {})
     if scan.get("is_malicious"):
         st.error("Input blocked: possible prompt injection.")
-        st.json(scan)
+        with st.container(border=True):
+            left, right = st.columns(2)
+            with left:
+                card("Risk score", scan.get("risk_score", "-"), "#f87171")
+            with right:
+                card("Findings", len(scan.get("findings", [])), "#f87171")
+            show_list("Flagged lines", [
+                f"Line {item.get('line')}: {item.get('rule')}"
+                for item in scan.get("findings", [])
+            ])
         return
 
+    colors = {"Low": "#4ade80", "Medium": "#fbbf24", "High": "#fb923c", "Critical": "#f87171"}
     incident = as_dict(result.get("incident_report"))
-    if incident:
-        st.subheader("Incident")
-        left, right = st.columns(2)
-        left.metric("Severity", incident.get("severity", "-"))
-        right.metric("Risk", incident.get("risk", "-"))
-        st.text(incident.get("incident_type") or "No incident detected")
-        show_list("Root cause", [incident.get("root_cause")])
-        show_list("Evidence", incident.get("evidence"))
-
     research = as_dict(result.get("research_report"))
-    if research:
-        st.subheader("Research")
-        st.caption(f"Confidence: {research.get('confidence', '-')}")
-        show_list("Findings", research.get("findings"))
-        show_list("Possible causes", research.get("possible_causes"))
-        show_list("Troubleshooting steps", research.get("troubleshooting_steps"))
-        show_list("Sources", research.get("sources"))
-
     plan = as_dict(result.get("remediation_plan"))
-    if plan:
-        st.subheader("Remediation plan")
-        st.metric("Risk level", plan.get("risk_level", "-"))
-        st.text(plan.get("summary", ""))
-        show_list("Recommended actions", plan.get("recommended_actions"))
-        show_list("Rollback plan", plan.get("rollback_plan"))
-        show_list("Proposed actions", [
-            f"{item['action']} on {item['target']}"
-            for item in map(as_dict, plan.get("actions", []))
-        ])
 
-    validation = result.get("output_validation")
-    if validation:
-        st.subheader("Output validation")
-        st.json(validation)
+    if incident:
+        cards = (
+            ("Incident", incident.get("incident_type") or "No incident"),
+            ("Severity", incident.get("severity", "-")),
+            ("Risk", incident.get("risk", "-")),
+            ("Research confidence", research.get("confidence", "-")),
+        )
+        for column, (label, value) in zip(st.columns([2, 1, 1, 1]), cards):
+            with column:
+                card(label, value, "#e6edf0" if label == "Research confidence" else colors.get(value, "#e6edf0"))
+
+    left, right = st.columns([3, 2])
+
+    with left, st.container(border=True):
+        analysis, findings, remedy, checks = st.tabs(
+            ["Analysis", "Research", "Plan", "Output check"])
+        with analysis:
+            show_list("Root cause", [incident.get("root_cause")])
+            show_list("Evidence", incident.get("evidence"))
+        with findings:
+            show_list("Findings", research.get("findings"))
+            show_list("Possible causes", research.get("possible_causes"))
+            show_list("Troubleshooting steps", research.get("troubleshooting_steps"))
+            show_list("Sources", research.get("sources"))
+        with remedy:
+            show_list("Summary", [plan.get("summary")])
+            show_list("Recommended actions", plan.get("recommended_actions"))
+            show_list("Rollback plan", plan.get("rollback_plan"))
+            show_list("Proposed actions", [
+                f"{item['action']} on {item['target']}"
+                for item in map(as_dict, plan.get("actions", []))
+            ])
+        with checks:
+            if result.get("output_validation"):
+                st.json(result["output_validation"])
+
+    with right, st.container(border=True):
+        if result.get("status") == "requires_review":
+            show_review()
+        elif result.get("status") == "plan_ready":
+            show_actions()
+        else:
+            st.subheader("Actions")
+            st.caption("No actions can run for this result.")
 
 
 def show_audit_history():
-    st.divider()
     st.subheader("Audit history")
 
     try:
@@ -207,12 +387,23 @@ def show_actions():
 
 
 st.set_page_config(page_title="AegisOps", layout="wide")
+st.html("""<style>
+.block-container {padding-top: 2.5rem; max-width: 1400px;}
+.kpi {background:#11191e; border:1px solid #1f2d34; border-radius:14px; padding:14px 18px;}
+.kpi-label {color:#8aa0a9; font-size:.8rem;}
+.kpi-value {font-size:1.5rem; font-weight:600; line-height:1.3; margin-top:4px;}
+.list-title {color:#2dd4bf; font-weight:600; margin-top:10px;}
+.list {color:#e6edf0; margin:6px 0; padding-left:20px; overflow-wrap:anywhere;}
+</style>""")
+
 st.title("AegisOps")
 st.caption("Secure multi-agent incident response. All execution is simulated.")
 
-uploaded = st.file_uploader("Upload a server log", type=["log", "txt"])
-samples = sorted(path.name for path in SAMPLE_DIR.glob("*.log"))
-sample = st.selectbox("Or choose a sample log", samples)
+with st.sidebar:
+    st.header("New analysis")
+    uploaded = st.file_uploader("Upload a server log", type=["log", "txt"])
+    samples = sorted(path.name for path in SAMPLE_DIR.glob("*.log"))
+    sample = st.selectbox("Or choose a sample log", samples)
 
 if uploaded:
     log_text = uploaded.getvalue().decode("utf-8", errors="replace")
@@ -226,10 +417,13 @@ if st.session_state.get("log_text") != log_text:
     st.session_state.log_text = log_text
     st.session_state.result = None
 
-with st.expander("Log contents"):
-    st.code(log_text, language=None)
+with st.sidebar:
+    analyse = st.button("Analyse", disabled=not log_text.strip(),
+                        type="primary", width="stretch")
+    with st.expander("Log contents"):
+        st.code(log_text, language=None)
 
-if st.button("Analyse", disabled=not log_text.strip()):
+if analyse:
     st.session_state.result = None
     try:
         with st.spinner("Agents are working..."):
@@ -243,14 +437,31 @@ if st.button("Analyse", disabled=not log_text.strip()):
         if result.get("status") == "plan_ready":
             advance()
 
+# Placeholders keep the totals and pipeline current after this run's actions
+kpi_area = st.container()
+pipeline_area = st.container()
+
 result = st.session_state.result
 if result:
-    st.subheader(f"Workflow status: {result.get('status')}")
+    st.caption(f"Workflow status: {result.get('status')}")
     show_report(result)
-    if result.get("status") == "requires_review":
-        show_review()
-    elif result.get("status") == "plan_ready":
-        show_actions()
+else:
+    st.info("Choose a log in the sidebar and click Analyse.")
+
+with kpi_area:
+    show_kpis()
+with pipeline_area:
+    map_column, gauge_column = st.columns([4, 1])
+    with map_column, st.container(border=True):
+        st.markdown("**Incident response network**")
+        show_topology(result)
+    with gauge_column, st.container(border=True):
+        st.markdown("**Risk scores**")
+        scan = (result or {}).get("input_scan") or {}
+        checked = (result or {}).get("output_validation") or {}
+        show_gauge("Input risk", scan.get("risk_score", 0))
+        show_gauge("Output risk", checked.get("risk_score", 0))
 
 # Drawn last so it includes events from this run
+show_charts()
 show_audit_history()
